@@ -183,8 +183,8 @@ const html = `<!doctype html>
       <div class="dial-box">
         <svg width="240" height="145" viewBox="0 0 196 120" fill="none">
           <path d="M 24 94 A 74 74 0 0 1 172 94" stroke="#E5E2D9" stroke-width="8" stroke-linecap="butt"/>
-          <path d="M 24 94 A 74 74 0 0 1 98 20" stroke="#D93218" stroke-width="8" stroke-linecap="butt"/>
-          <line x1="98" y1="94" x2="98" y2="27" stroke="#111111" stroke-width="3"/>
+          <path d="M 24 94 A 74 74 0 0 1 144.6 36.5" stroke="#D93218" stroke-width="8" stroke-linecap="butt"/>
+          <line x1="98" y1="94" x2="139.6" y2="42.8" stroke="#111111" stroke-width="3"/>
           <circle cx="98" cy="94" r="8" fill="#FFFFFF" stroke="#111111" stroke-width="2.5"/>
           <circle cx="98" cy="94" r="3" fill="#D93218"/>
           <text x="10" y="114" font-family="IBM Plex Mono, monospace" font-size="11" fill="#57554E">0</text>
