@@ -24,7 +24,7 @@ const MANIFEST_PATH = path.join(
 );
 const DATA_DIR = path.join(APP_DIR, "data");
 const CACHE_DIR = path.join(DATA_DIR, "raw-cache");
-const OUT_PATH = path.join(APP_DIR, "public", "data", "live-jobs-index.json");
+const OUT_PATH = path.join(APP_DIR, "data", "live-jobs-index.json");
 
 const MAX_RETRIES = 3;
 const FORCE_REFRESH = process.argv.includes("--force");

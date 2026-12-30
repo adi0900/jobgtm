@@ -1,18 +1,15 @@
 import React from "react";
 import initialState from "./data/initial-state.json";
-import { HiringOrCookedApp } from "./components/HiringOrCookedApp";
+import {
+  HiringOrCookedApp,
+  type AppMeta,
+} from "./components/HiringOrCookedApp";
+import type { BoardDirectoryRow } from "./components/BoardDirectory";
 import type { RoleAnalysisResult } from "./lib/analyzer";
-import type { AtsSourceSummary } from "./lib/greenhouse";
 
 interface InitialStateData {
-  meta: {
-    fetchedAtUtc: string;
-    fetchedAtEt: string;
-    totalBoards: number;
-    totalJobs: number;
-    sources: AtsSourceSummary[];
-  };
-  boards: Array<{ token: string; company: string; count: number }>;
+  meta: AppMeta;
+  boards: BoardDirectoryRow[];
   initialAnalysis: RoleAnalysisResult;
   leaderboard: RoleAnalysisResult[];
   presets: Record<string, RoleAnalysisResult>;

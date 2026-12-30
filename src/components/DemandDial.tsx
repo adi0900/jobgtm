@@ -8,7 +8,7 @@ interface DemandDialProps {
   verdict: VerdictCode;
 }
 
-const VERDICT_BAR_HEX: Record<VerdictCode, string> = {
+const VERDICT_BAR_HEX: Partial<Record<VerdictCode, string>> = {
   HIRING: "#0F7A4A",
   "AI-SHIFTED": "#E09100",
   COOKED: "#D93218",
