@@ -4,11 +4,13 @@ import type { RoleAnalysisResult, VerdictCode } from "../lib/analyzer";
 interface MarketRadarProps {
   leaderboard: RoleAnalysisResult[];
   activeRoleLabel: string;
+  isGlobalMode?: boolean;
   onSelectRole: (roleLabel: string) => void;
 }
 
 export function verdictColor(verdict: VerdictCode): string {
   switch (verdict) {
+    case "GLOBAL_MARKET":
     case "HIRING":
     case "COMPANY_BOARD":
       return "#22C55E";
@@ -51,6 +53,7 @@ const SHORT_LABELS: Record<string, string> = {
 export const MarketRadar: React.FC<MarketRadarProps> = ({
   leaderboard,
   activeRoleLabel,
+  isGlobalMode = false,
   onSelectRole,
 }) => {
   const [hovered, setHovered] = useState<RoleAnalysisResult | null>(null);
@@ -78,9 +81,11 @@ export const MarketRadar: React.FC<MarketRadarProps> = ({
     });
   }, [leaderboard, plotW, plotH]);
 
-  const activeNode = nodes.find(
-    (n) => n.row.normalizedRole.toLowerCase() === activeRoleLabel.toLowerCase(),
-  );
+  const activeNode = isGlobalMode
+    ? undefined
+    : nodes.find(
+        (n) => n.row.normalizedRole.toLowerCase() === activeRoleLabel.toLowerCase(),
+      );
 
   const handleMouseMove = (e: React.MouseEvent<SVGSVGElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
@@ -104,7 +109,7 @@ export const MarketRadar: React.FC<MarketRadarProps> = ({
             01 // 2D MARKET REALITY RADAR
           </span>
           <span className="hidden text-[11px] text-[#5C616B] sm:inline">
-            · Click any bubble to inspect
+            · {isGlobalMode ? "CLICK ANY ROLE NODE TO INSPECT ↵" : "Click any bubble to inspect"}
           </span>
         </div>
         <div className="flex items-center gap-3 font-mono-tech text-[10px] uppercase tracking-[0.06em] text-[#9A9EA6]">

@@ -10,27 +10,27 @@ const ROOT = path.resolve(__dirname, "..");
 const SHOTS_DIR = process.env.SHOTS_DIR || path.join(ROOT, "qa-shots");
 fs.mkdirSync(SHOTS_DIR, { recursive: true });
 
-// Load Playwright from env override or installed package
 const require = createRequire(import.meta.url);
 let chromium;
-for (const candidate of [
-  process.env.PLAYWRIGHT_MODULE,
-  "playwright",
-].filter(Boolean)) {
+for (const candidate of [process.env.PLAYWRIGHT_MODULE, "playwright"].filter(
+  Boolean,
+)) {
   try {
     ({ chromium } = require(candidate));
     break;
   } catch {}
 }
 if (!chromium) {
-  throw new Error("Playwright chromium not found. Install playwright or set PLAYWRIGHT_MODULE.");
+  throw new Error(
+    "Playwright chromium not found. Install playwright or set PLAYWRIGHT_MODULE.",
+  );
 }
 
 const PORT = Number(process.env.QA_PORT || 8788);
 const EXTERNAL_URL = process.env.QA_BASE_URL || "";
 const BASE_URL = EXTERNAL_URL || `http://127.0.0.1:${PORT}`;
 
-async function waitForServer(url, timeoutMs = 20000) {
+async function waitForServer(url, timeoutMs = 25000) {
   const start = Date.now();
   while (Date.now() - start < timeoutMs) {
     try {
@@ -44,277 +44,326 @@ async function waitForServer(url, timeoutMs = 20000) {
 
 function readPngDimensions(filePath) {
   const buf = fs.readFileSync(filePath);
-  const w = buf.readUInt32BE(16);
-  const h = buf.readUInt32BE(20);
-  return { width: w, height: h };
+  if (buf.length < 24 || buf.toString("ascii", 1, 4) !== "PNG") {
+    throw new Error("Invalid PNG file");
+  }
+  return { width: buf.readUInt32BE(16), height: buf.readUInt32BE(20) };
 }
 
-const server = EXTERNAL_URL
-  ? null
-  : spawn("npx", ["wrangler", "dev", "--port", String(PORT), "--local"], {
-      cwd: ROOT,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
-
-let serverLog = "";
-if (server) {
-  server.stdout.on("data", (d) => (serverLog += d.toString()));
-  server.stderr.on("data", (d) => (serverLog += d.toString()));
-}
-
-try {
-  const health = await waitForServer(BASE_URL);
-
-  // 1. Live 4-ATS Worker API Verification (1 real job on EACH of the 4 ATS platforms + SSRF check)
-  const compact = JSON.parse(
-    fs.readFileSync(path.join(ROOT, "public", "data", "jobs-compact.v2.json"), "utf8"),
+function pickSampleJobsForAll6Ats() {
+  const v3Dir = path.join(ROOT, "public", "data", "v3");
+  const manifest = JSON.parse(
+    fs.readFileSync(path.join(v3Dir, "manifest.json"), "utf8"),
   );
-  const atsSamples = {};
-  for (let i = 0; i < compact.n; i++) {
-    const bIdx = compact.c.b[i];
-    const [token, company, atsIdx] = compact.boards[bIdx];
-    const ats = compact.ats[atsIdx];
-    if (!atsSamples[ats] && (compact.c.f[i] & 8)) {
-      atsSamples[ats] = {
-        atsId: ats.toLowerCase(),
-        ats,
-        token,
-        company,
-        id: compact.c.id[i],
-        title: compact.c.t[i],
-      };
-    }
-    if (Object.keys(atsSamples).length === 4) break;
-  }
-
-  const verifyJobResults = {};
-  for (const s of Object.values(atsSamples)) {
-    const r = await fetch(
-      `${BASE_URL}/api/verify-job?ats=${s.atsId}&token=${encodeURIComponent(s.token)}&id=${encodeURIComponent(s.id)}`,
+  const found = {};
+  for (let s = 0; s < manifest.shardCount && Object.keys(found).length < 6; s++) {
+    const sh = JSON.parse(
+      fs.readFileSync(path.join(v3Dir, `shard-${s}.json`), "utf8"),
     );
-    const data = await r.json();
-    verifyJobResults[s.ats] = {
-      httpStatus: data.httpStatus,
-      live: data.live,
-      latencyMs: data.latencyMs,
-      verifiedAtEt: data.verifiedAtEt,
-      aiSnippets: data.matchedAiSnippets?.length ?? 0,
-      company: s.company,
-    };
+    for (let i = 0; i < sh.n && Object.keys(found).length < 6; i++) {
+      const b = manifest.boards[sh.c.b[i]];
+      const atsLabel = manifest.ats[b[2]];
+      const atsId = atsLabel.toLowerCase();
+      if (!found[atsId]) {
+        found[atsId] = {
+          atsId,
+          ats: atsLabel,
+          token: b[0],
+          company: b[1],
+          id: sh.c.id[i],
+          title: manifest.titles[sh.c.t[i]],
+        };
+      }
+    }
   }
+  return found;
+}
 
-  const boardPing = await fetch(
-    `${BASE_URL}/api/verify-board?ats=smartrecruiters&token=AveryDennison`,
-  ).then((r) => r.json());
-
-  const ssrfStatus = (
-    await fetch(`${BASE_URL}/api/verify-job?ats=greenhouse&token=evil-ssrf&id=123`)
-  ).status;
-
-  // 2. Playwright Live Browser Verification
-  const browser = await chromium.launch({ headless: true });
-  const consoleErrors = [];
-  const pageErrors = [];
-  const failedRequests = [];
+async function run() {
+  let wranglerProc = null;
+  if (!EXTERNAL_URL) {
+    wranglerProc = spawn(
+      "npx",
+      ["wrangler", "dev", "--port", String(PORT), "--local"],
+      {
+        cwd: ROOT,
+        stdio: ["ignore", "pipe", "pipe"],
+      },
+    );
+  }
 
   try {
-    const ctx = await browser.newContext({
+    const health = await waitForServer(BASE_URL);
+    console.log("Health:", health);
+    if (health.version !== 3 || health.verifiedBoards !== 2986 || health.atsCount !== 6) {
+      throw new Error(`Unexpected health payload: ${JSON.stringify(health)}`);
+    }
+
+    // 1. Live-probe /api/verify-job across ALL 6 ATS platforms + /api/verify-board + SSRF 403
+    const samples = pickSampleJobsForAll6Ats();
+    const atsProofs = {};
+    for (const atsId of [
+      "greenhouse",
+      "ashby",
+      "lever",
+      "smartrecruiters",
+      "recruitee",
+      "pinpoint",
+    ]) {
+      const sample = samples[atsId];
+      if (!sample) throw new Error(`Missing sample job for ${atsId}`);
+      const qs = new URLSearchParams({
+        ats: atsId,
+        token: sample.token,
+        id: sample.id,
+      });
+      const r = await fetch(`${BASE_URL}/api/verify-job?${qs.toString()}`);
+      const d = await r.json();
+      atsProofs[atsId] = {
+        company: sample.company,
+        token: sample.token,
+        id: sample.id,
+        live: d.live,
+        httpStatus: d.httpStatus,
+        latencyMs: d.latencyMs,
+        title: d.title,
+      };
+      if (!d.live || d.httpStatus !== 200) {
+        throw new Error(`Live verify failed for ${atsId}: ${JSON.stringify(d)}`);
+      }
+    }
+    console.log("6-ATS /api/verify-job LIVE proofs:", atsProofs);
+
+    const boardRes = await fetch(
+      `${BASE_URL}/api/verify-board?ats=greenhouse&token=anthropic`,
+    );
+    const boardData = await boardRes.json();
+    console.log("Board ping (Anthropic):", {
+      live: boardData.live,
+      httpStatus: boardData.httpStatus,
+      latencyMs: boardData.latencyMs,
+      liveJobCount: boardData.liveJobCount,
+    });
+    if (!boardData.live || boardData.httpStatus !== 200) {
+      throw new Error(`Board ping failed: ${JSON.stringify(boardData)}`);
+    }
+
+    const ssrfRes = await fetch(
+      `${BASE_URL}/api/verify-job?ats=greenhouse&token=evil-ssrf-token&id=12345`,
+    );
+    if (ssrfRes.status !== 403) {
+      throw new Error(`Expected SSRF 403, got ${ssrfRes.status}`);
+    }
+    console.log("SSRF whitelist lock: HTTP 403 PASS");
+
+    // 2. Playwright Browser QA (Desktop 1440x900 + Mobile 390x844 + Mobile 320x844)
+    const browser = await chromium.launch({ headless: true });
+    const consoleErrors = [];
+    const pageErrors = [];
+    const failedRequests = [];
+
+    const context = await browser.newContext({
       viewport: { width: 1440, height: 900 },
-      deviceScaleFactor: 2,
       acceptDownloads: true,
     });
-    const page = await ctx.newPage();
-    page.on("console", (m) => {
-      if (m.type() === "error") consoleErrors.push(m.text());
-    });
-    page.on("pageerror", (e) => pageErrors.push(String(e)));
-    page.on("requestfailed", (req) => {
-      failedRequests.push(`${req.url()} (${req.failure()?.errorText})`);
-    });
+    const page = await context.newPage();
 
-    await page.goto(BASE_URL, { waitUntil: "load", timeout: 15000 });
-    await page.waitForSelector("h1", { timeout: 10000 });
-    await page.evaluate(() => document.fonts.ready);
-    await page.waitForTimeout(800);
-
-    const fontsLoaded = await page.evaluate(() =>
-      Array.from(document.fonts)
-        .filter((f) => f.status === "loaded")
-        .map((f) => f.family),
+    page.on("console", (msg) => {
+      if (msg.type() === "error") consoleErrors.push(msg.text());
+    });
+    page.on("pageerror", (err) => pageErrors.push(err.message));
+    page.on("requestfailed", (req) =>
+      failedRequests.push(`${req.url()} (${req.failure()?.errorText})`),
     );
-    const desktopOverflow = await page.evaluate(
+
+    await page.goto(BASE_URL, { waitUntil: "networkidle" });
+    await page.waitForTimeout(1200);
+
+    // Check Global Mode boot state (193,102 — NOT 95!)
+    const bodyText = await page.locator("body").innerText();
+    if (!bodyText.includes("193,102")) {
+      throw new Error("Homepage did not boot in Global Mode showing 193,102!");
+    }
+    if (!bodyText.includes("LIVE VERIFIABLE JOB FEED")) {
+      throw new Error("Homepage Inline Live Verifiable Job Feed missing!");
+    }
+    const overflow1440 = await page.evaluate(
       () => document.documentElement.scrollWidth - window.innerWidth,
     );
-
     await page.screenshot({
-      path: path.join(SHOTS_DIR, "01_desktop_1440_radar_hero.png"),
+      path: path.join(SHOTS_DIR, "01_global_desktop_1440.png"),
       fullPage: false,
     });
 
-    // Test all 8 Blind Critic edge-case queries
-    const searchChecks = {};
-    const searchInput = page.locator('input[aria-label="Universal role, company, skill, and location search"]');
-    const inspectBtn = page.locator('button[type="submit"]:has-text("Inspect")');
+    // Scroll to Inline Live Verifiable Job Feed & capture
+    await page.evaluate(() => window.scrollTo(0, 860));
+    await page.waitForTimeout(300);
+    await page.screenshot({
+      path: path.join(SHOTS_DIR, "02_inline_feed_desktop.png"),
+      fullPage: false,
+    });
 
-    for (const q of [
-      "OpenAI",
-      "SpaceX",
-      "Claude",
-      "Remote",
-      "Plumber",
-      "Frontend Dev",
-      "Product Designer",
-      "zxqv123",
-    ]) {
+    // Click "Verify Live" on first inline feed job -> Live Verification Drawer
+    await page.locator('button:has-text("Verify Live")').first().click();
+    await page.waitForSelector('text=LIVE VERIFIED · HTTP 200', { timeout: 12000 });
+    await page.waitForTimeout(250);
+    await page.screenshot({
+      path: path.join(SHOTS_DIR, "03_live_drawer_200.png"),
+      fullPage: false,
+    });
+    await page.locator('button[aria-label="Close drawer"]').click();
+    await page.waitForTimeout(200);
+
+    // Switch to Frontend Engineer & verify reset pill back to ALL 193,102 LIVE JOBS
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await page.locator('button:has-text("Frontend Engineer")').first().click();
+    await page.waitForSelector('button:has-text("ALL 193,102 LIVE JOBS")', {
+      timeout: 8000,
+    });
+    await page.waitForTimeout(250);
+    await page.screenshot({
+      path: path.join(SHOTS_DIR, "04_role_frontend_and_reset.png"),
+      fullPage: false,
+    });
+
+    // Test Receipt PNG download (2400x1350)
+    const [download] = await Promise.all([
+      page.waitForEvent("download"),
+      page.locator('button:has-text("PNG")').first().click(),
+    ]);
+    const dlPath = path.join(SHOTS_DIR, "receipt_test.png");
+    await download.saveAs(dlPath);
+    const pngDims = readPngDimensions(dlPath);
+    if (pngDims.width !== 2400 || pngDims.height !== 1350) {
+      throw new Error(`Expected 2400x1350 Receipt PNG, got ${pngDims.width}x${pngDims.height}`);
+    }
+    fs.unlinkSync(dlPath);
+
+    // Click Reset back to Global Mode
+    await page.locator('button:has-text("ALL 193,102 LIVE JOBS")').first().click();
+    await page.waitForTimeout(250);
+
+    // Test 8 search edge cases in live browser
+    const searchInput = page.locator(
+      'input[aria-label="Universal job, company, skill, and location search"]',
+    );
+    const searchChecks = [
+      ["OpenAI", "875"],
+      ["SpaceX", "3,631"],
+      ["Claude", "SKILL / AI SIGNAL"],
+      ["Remote", "LOCATION SLICE"],
+      ["Plumber", "OFF THE RADAR"],
+      ["Frontend Dev", "Frontend Engineer"],
+      ["Product Designer", "Product Designer"],
+      ["zxqv123", "0 MATCHING ROLES"],
+    ];
+    for (const [q, expected] of searchChecks) {
       await searchInput.fill(q);
-      await inspectBtn.click();
-      await page.waitForTimeout(220);
-      const h1 = await page.locator("h1").first().innerText();
-      const bodyText = await page.locator("main").innerText();
-      searchChecks[q] = {
-        h1,
-        hasNaN: /\bNaN\b/.test(bodyText),
-        snippet: bodyText.slice(0, 220).replace(/\s+/g, " "),
-      };
+      await searchInput.press("Enter");
+      await page.waitForTimeout(300);
+      const txt = await page.locator("main").innerText();
+      if (!txt.includes(expected)) {
+        throw new Error(`Search "${q}" missing expected "${expected}"`);
+      }
       if (q === "OpenAI") {
         await page.screenshot({
-          path: path.join(SHOTS_DIR, "02_desktop_1440_openai_company.png"),
+          path: path.join(SHOTS_DIR, "05_company_openai.png"),
           fullPage: false,
         });
       }
     }
+    console.log("All 8 browser search edge cases PASSED");
 
-    // Load Frontend Dev and click KPI 02 (AI / LLM MENTION RATE) -> jumps to Explorer
-    await searchInput.fill("Frontend Dev");
-    await inspectBtn.click();
-    await page.waitForTimeout(250);
-
-    // Download 2400x1350 Receipt PNG
-    const downloadPromise = page.waitForEvent("download");
-    await page.locator('button:has-text("Receipt PNG")').click();
-    const download = await downloadPromise;
-    const receiptPath = path.join(SHOTS_DIR, "07_receipt_2400x1350.png");
-    await download.saveAs(receiptPath);
-    const receiptDims = readPngDimensions(receiptPath);
-
-    // Click KPI 02 -> Explorer filtered to AI Mentioned
-    await page.locator('button:has-text("02 AI / LLM MENTION RATE")').click();
-    await page.waitForTimeout(350);
-    const explorerHeading = await page.locator("h2").first().innerText();
+    // 02 EXPLORER
+    await page.locator('nav button:has-text("02 EXPLORER")').click();
+    await page.waitForTimeout(400);
     await page.screenshot({
-      path: path.join(SHOTS_DIR, "03_desktop_1440_explorer.png"),
+      path: path.join(SHOTS_DIR, "06_explorer_193k.png"),
       fullPage: false,
     });
 
-    // Click first job row -> Live Job Verification Drawer
-    await page.locator('button:has-text("Verify")').first().click();
-    await page.waitForSelector('text=/LIVE VERIFIED|CLOSED ON EMPLOYER ATS/', {
-      timeout: 12000,
+    // 03 BOARDS (2,986 boards paginated)
+    await page.locator('nav button:has-text("03 BOARDS")').click();
+    await page.waitForTimeout(400);
+    const boardsTxt = await page.locator("main").innerText();
+    if (!boardsTxt.includes("2,986")) {
+      throw new Error("03 BOARDS tab did not display 2,986 boards");
+    }
+    await page.screenshot({
+      path: path.join(SHOTS_DIR, "07_boards_2986.png"),
+      fullPage: false,
     });
+
+    // 04 COMPARE
+    await page.locator('nav button:has-text("04 COMPARE")').click();
     await page.waitForTimeout(300);
-    const drawerBanner = await page
-      .locator('[role="dialog"]')
-      .innerText();
-    await page.screenshot({
-      path: path.join(SHOTS_DIR, "04_desktop_1440_verify_drawer.png"),
-      fullPage: false,
-    });
-    await page.keyboard.press("Escape");
-    await page.waitForTimeout(200);
 
-    // Switch to 03 BOARDS and click Ping Live API on SmartRecruiters or first board
-    await page.locator('button:has-text("03 BOARDS")').first().click();
-    await page.waitForTimeout(250);
-    await page.locator('button:has-text("SmartRecruiters")').first().click();
-    await page.waitForTimeout(200);
-    await page.locator('button:has-text("Ping Live API")').first().click();
-    await page.waitForSelector('text=/HTTP 200/', { timeout: 12000 });
-    await page.waitForTimeout(250);
-    await page.screenshot({
-      path: path.join(SHOTS_DIR, "05_desktop_1440_boards.png"),
-      fullPage: false,
-    });
-
-    // Switch to 04 COMPARE
-    await page.locator('button:has-text("04 COMPARE")').first().click();
-    await page.waitForTimeout(250);
-    await page.screenshot({
-      path: path.join(SHOTS_DIR, "06_desktop_1440_compare.png"),
-      fullPage: false,
-    });
-
-    await ctx.close();
-
-    // Mobile 390x844 & 320x568 check
-    const mobileAudit = {};
-    for (const [w, h] of [
-      [390, 844],
-      [320, 568],
-    ]) {
-      const mCtx = await browser.newContext({
-        viewport: { width: w, height: h },
-        deviceScaleFactor: 2,
+    // Mobile 390x844 & 320x844 checks
+    const mobileStats = {};
+    for (const width of [390, 320]) {
+      const mPage = await browser.newPage({ viewport: { width, height: 844 } });
+      mPage.on("console", (msg) => {
+        if (msg.type() === "error") consoleErrors.push(msg.text());
       });
-      const mPage = await mCtx.newPage();
-      await mPage.goto(BASE_URL, { waitUntil: "load", timeout: 15000 });
-      await mPage.waitForSelector("h1", { timeout: 10000 });
-      await mPage.waitForTimeout(400);
-      const metrics = await mPage.evaluate(() => {
+      mPage.on("pageerror", (err) => pageErrors.push(err.message));
+      await mPage.goto(BASE_URL, { waitUntil: "networkidle" });
+      await mPage.waitForTimeout(800);
+      const stats = await mPage.evaluate(() => {
         const overflow = document.documentElement.scrollWidth - window.innerWidth;
-        const headerBtn = document.querySelector("header button");
-        const rect = headerBtn ? headerBtn.getBoundingClientRect() : null;
-        const wordmarkClipped = rect
-          ? rect.right > window.innerWidth || rect.left < 0
-          : true;
-        return { overflow, wordmarkClipped, headerWidth: rect?.width ?? 0 };
+        const header = document.querySelector("header");
+        const headerRect = header ? header.getBoundingClientRect() : null;
+        const wm = header?.querySelector("button");
+        const wmRect = wm ? wm.getBoundingClientRect() : null;
+        const wordmarkClipped =
+          !headerRect || !wmRect || wmRect.right > headerRect.right;
+        return { overflow, wordmarkClipped };
       });
-      mobileAudit[`${w}x${h}`] = metrics;
-      if (w === 390) {
-        await mPage.screenshot({
-          path: path.join(SHOTS_DIR, "08_mobile_390_radar.png"),
-          fullPage: false,
-        });
+      mobileStats[width] = stats;
+      await mPage.screenshot({
+        path: path.join(SHOTS_DIR, `08_mobile_${width}.png`),
+        fullPage: false,
+      });
+      await mPage.close();
+      if (stats.overflow > 0 || stats.wordmarkClipped) {
+        throw new Error(
+          `Mobile ${width}px failed layout check: ${JSON.stringify(stats)}`,
+        );
       }
-      await mCtx.close();
+    }
+
+    await browser.close();
+
+    if (consoleErrors.length || pageErrors.length || failedRequests.length) {
+      throw new Error(
+        `Browser errors detected: console=${JSON.stringify(consoleErrors)}, page=${JSON.stringify(pageErrors)}, net=${JSON.stringify(failedRequests)}`,
+      );
     }
 
     console.log(
       JSON.stringify(
         {
+          status: "PASS",
           health,
-          ssrfStatus,
-          verifyJobResults,
-          boardPing: {
-            live: boardPing.live,
-            httpStatus: boardPing.httpStatus,
-            latencyMs: boardPing.latencyMs,
-            liveJobCount: boardPing.liveJobCount,
-          },
-          desktopOverflow,
-          fontsLoaded: Array.from(new Set(fontsLoaded)),
-          consoleErrors,
-          pageErrors,
-          failedRequests,
-          explorerHeading,
-          drawerVerifiedLive: drawerBanner.includes("LIVE VERIFIED"),
-          receiptDims,
-          searchChecks,
-          mobileAudit,
+          overflow1440,
+          mobileStats,
+          receiptPng: pngDims,
+          consoleErrors: 0,
+          pageErrors: 0,
+          failedRequests: 0,
+          shotsDir: SHOTS_DIR,
         },
         null,
         2,
       ),
     );
   } finally {
-    await browser.close();
-  }
-} finally {
-  if (server) {
-    server.kill("SIGTERM");
-    setTimeout(() => {
-      try {
-        server.kill("SIGKILL");
-      } catch {}
-    }, 1500);
+    if (wranglerProc) {
+      wranglerProc.kill("SIGTERM");
+    }
   }
 }
+
+run().catch((err) => {
+  console.error("QA FAILED:", err);
+  process.exit(1);
+});

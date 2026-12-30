@@ -12,6 +12,8 @@ import type { AtsPlatform } from "../lib/greenhouse";
 interface JobExplorerProps {
   compactIndex: HydratedCompactIndex | null;
   loadingIndex: boolean;
+  totalJobsCount: number;
+  totalBoardsCount: number;
   filters: ExplorerFilters;
   onChangeFilters: (next: Partial<ExplorerFilters>) => void;
   onResetFilters: () => void;
@@ -32,6 +34,8 @@ function formatShortEt(iso: string): string {
 export const JobExplorer: React.FC<JobExplorerProps> = ({
   compactIndex,
   loadingIndex,
+  totalJobsCount,
+  totalBoardsCount,
   filters,
   onChangeFilters,
   onResetFilters,
@@ -71,11 +75,11 @@ export const JobExplorer: React.FC<JobExplorerProps> = ({
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <div className="font-mono-tech text-[11px] uppercase tracking-[0.08em] text-[#9A9EA6]">
-            02 // FULL LIVE JOB EXPLORER (4 OFFICIAL ATS APIs)
+            02 // FULL LIVE JOB EXPLORER (6 OFFICIAL ATS APIs)
           </div>
           <h2 className="mt-1 font-display text-[24px] font-semibold tracking-[-0.03em] text-[#F4F4F0] sm:text-[30px]">
             {loadingIndex && !compactIndex
-              ? "Loading 27,666 live roles..."
+              ? `Hydrating ${totalJobsCount.toLocaleString("en-US")} live roles...`
               : `${result.total.toLocaleString("en-US")} verified live roles`}
           </h2>
         </div>
@@ -120,10 +124,11 @@ export const JobExplorer: React.FC<JobExplorerProps> = ({
               }
               className="h-10 w-full border border-[rgba(255,255,255,0.14)] bg-[#090B0E] px-3 font-mono-tech text-[12px] text-[#F4F4F0] focus:border-[#F4F4F0] focus:outline-none"
             >
-              <option value="">All 136 Companies</option>
+              <option value="">All {totalBoardsCount.toLocaleString("en-US")} Companies (Top 250)</option>
               {compactIndex &&
                 [...compactIndex.boards]
                   .sort((a, b) => b.count - a.count)
+                  .slice(0, 250)
                   .map((b) => (
                     <option key={b.key} value={b.key}>
                       {b.company} ({b.count.toLocaleString("en-US")} · {b.ats})
@@ -170,9 +175,17 @@ export const JobExplorer: React.FC<JobExplorerProps> = ({
         {/* Facet Pill Rows */}
         <div className="flex flex-wrap items-center gap-2 pt-1 font-mono-tech text-[11px]">
           {/* ATS Facet */}
-          {(["ALL", "Greenhouse", "Ashby", "SmartRecruiters", "Lever"] as Array<
-            "ALL" | AtsPlatform
-          >).map((ats) => (
+          {(
+            [
+              "ALL",
+              "Greenhouse",
+              "Ashby",
+              "Recruitee",
+              "Lever",
+              "Pinpoint",
+              "SmartRecruiters",
+            ] as Array<"ALL" | AtsPlatform>
+          ).map((ats) => (
             <button
               key={ats}
               type="button"
@@ -183,7 +196,7 @@ export const JobExplorer: React.FC<JobExplorerProps> = ({
                   : "border-[rgba(255,255,255,0.12)] bg-[#090B0E] text-[#9A9EA6] hover:border-[rgba(255,255,255,0.3)] hover:text-[#F4F4F0]"
               }`}
             >
-              {ats === "ALL" ? "All 4 ATS" : ats}
+              {ats === "ALL" ? "All 6 ATS" : ats}
             </button>
           ))}
 
@@ -341,7 +354,7 @@ export const JobExplorer: React.FC<JobExplorerProps> = ({
           <div className="p-10 text-center">
             <div className="font-display text-[18px] font-semibold text-[#F4F4F0]">
               {loadingIndex && !compactIndex
-                ? "Indexing 27,666 live roles..."
+                ? `Indexing ${totalJobsCount.toLocaleString("en-US")} live roles...`
                 : "0 matching roles for this filter combination"}
             </div>
             {compactIndex && (
@@ -350,7 +363,7 @@ export const JobExplorer: React.FC<JobExplorerProps> = ({
                 onClick={() => onChangeFilters({ ...DEFAULT_EXPLORER_FILTERS })}
                 className="mt-4 border border-[rgba(255,255,255,0.24)] bg-[#14171D] px-4 py-2 font-mono-tech text-[11px] uppercase text-[#F4F4F0] hover:border-[#F4F4F0]"
               >
-                Reset to all 27,666 jobs
+                Reset to all {totalJobsCount.toLocaleString("en-US")} jobs
               </button>
             )}
           </div>

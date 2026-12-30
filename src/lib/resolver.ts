@@ -9,7 +9,6 @@ import {
 } from "./compactIndex.ts";
 import {
   detectPhysicalTrade,
-  matchesRoleDefinition,
   normalizeQuery,
   ROLE_DEFINITIONS,
   resolveRoleDefinition,
@@ -26,7 +25,11 @@ export interface AutocompleteItem {
   companyKey?: string;
 }
 
-const LOCATION_PRESETS: Array<{ label: string; aliases: string[]; match: (loc: string) => boolean }> = [
+const LOCATION_PRESETS: Array<{
+  label: string;
+  aliases: string[];
+  match: (loc: string) => boolean;
+}> = [
   {
     label: "Remote",
     aliases: ["remote", "remote us", "work from home", "wfh", "distributed"],
@@ -71,7 +74,8 @@ function findCompanyMatch(
   if (!clean || clean.length < 2) return null;
   const compactClean = clean.replace(/\s+/g, "");
 
-  // 1. Exact company name or token match
+  // 1. Exact company name or token match (prefer highest job count if duplicate company names exist across ATS)
+  let bestExact: HydratedBoardInfo | null = null;
   for (const b of h.boards) {
     if (
       b.lowerCompany === clean ||
@@ -79,26 +83,29 @@ function findCompanyMatch(
       b.lowerCompany.replace(/\s+/g, "") === compactClean ||
       b.lowerToken.replace(/[^a-z0-9]/g, "") === compactClean
     ) {
-      return b;
+      if (!bestExact || b.count > bestExact.count) bestExact = b;
     }
   }
+  if (bestExact) return bestExact;
 
-  // 2. Prefix / clean word match for unambiguous company names (>= 4 chars)
-  if (clean.length >= 4) {
+  // 2. Prefix match for unambiguous company names (>= 5 chars)
+  if (clean.length >= 5) {
+    let bestPref: HydratedBoardInfo | null = null;
     for (const b of h.boards) {
       if (
         b.lowerCompany.startsWith(clean) &&
-        clean.length >= Math.min(5, b.lowerCompany.length)
+        clean.length >= Math.min(6, b.lowerCompany.length)
       ) {
-        return b;
+        if (!bestPref || b.count > bestPref.count) bestPref = b;
       }
     }
+    return bestPref;
   }
   return null;
 }
 
 /**
- * Universal multi-entity analyzer over the compact 27,666-job index.
+ * Universal multi-entity analyzer over the sharded 193,102-job / 2,986-board index.
  * Strictly resolves Companies -> Physical Trades -> Roles -> Skills/AI Terms -> Locations -> Keyword fallback.
  */
 export function resolveAndAnalyzeCompact(
@@ -110,14 +117,14 @@ export function resolveAndAnalyzeCompact(
   const now = new Date(h.nowMs);
   const totalBoards = h.boards.length;
   const totalIndexJobs = h.n;
-  const c = h.raw.c;
+  const { manifest, colB, colT, colL, colD, colF, colAm, colS0, colS1 } = h;
 
   // 1. Company Board match (e.g., "OpenAI", "SpaceX", "Anthropic", "Stripe")
   const company = findCompanyMatch(clean, h);
   if (company) {
     const matched: Array<IndexedJob & { jobIdx: number }> = [];
     for (let i = 0; i < h.n; i++) {
-      if (c.b[i] === company.idx) {
+      if (colB[i] === company.idx) {
         matched.push({ ...materializeJob(h, i), jobIdx: i });
       }
     }
@@ -140,12 +147,16 @@ export function resolveAndAnalyzeCompact(
   if (physicalTrade) {
     const matched: Array<IndexedJob & { jobIdx: number }> = [];
     const rx = new RegExp(`\\b${clean.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`, "i");
+    const tMask = new Uint8Array(manifest.titles.length);
+    for (let ti = 0; ti < manifest.titles.length; ti++) {
+      if (rx.test(manifest.titles[ti])) tMask[ti] = 1;
+    }
     for (let i = 0; i < h.n; i++) {
-      if (rx.test(c.t[i])) {
+      if (tMask[colT[i]]) {
         matched.push({ ...materializeJob(h, i), jobIdx: i });
       }
     }
-    if (matched.length <= 10) {
+    if (matched.length <= 50) {
       return computeMetricsFromMatched(matched, {
         query: trimmed,
         normalizedRole: physicalTrade,
@@ -162,15 +173,21 @@ export function resolveAndAnalyzeCompact(
   // 3. Canonical Role Taxonomy match (e.g., "Frontend Dev", "Product Designer", "AI / ML Engineer")
   const roleDef = resolveRoleDefinition(trimmed);
   if (roleDef) {
-    const matched: Array<IndexedJob & { jobIdx: number }> = [];
-    for (let i = 0; i < h.n; i++) {
-      const sen = h.raw.sen[c.f[i] & 7] || "unspecified";
-      if (roleDef.requireJunior && sen !== "junior") continue;
-      const title = c.t[i];
+    const tMask = new Uint8Array(manifest.titles.length);
+    for (let ti = 0; ti < manifest.titles.length; ti++) {
+      const title = manifest.titles[ti];
       if (roleDef.titleExclude && roleDef.titleExclude.some((rx) => rx.test(title))) {
         continue;
       }
       if (roleDef.titleInclude.some((rx) => rx.test(title))) {
+        tMask[ti] = 1;
+      }
+    }
+
+    const matched: Array<IndexedJob & { jobIdx: number }> = [];
+    for (let i = 0; i < h.n; i++) {
+      if (roleDef.requireJunior && (colF[i] & 7) !== 0) continue;
+      if (tMask[colT[i]]) {
         matched.push({ ...materializeJob(h, i), jobIdx: i });
       }
     }
@@ -198,11 +215,10 @@ export function resolveAndAnalyzeCompact(
           ? 1 << skillIdx
           : 1 << (skillIdx - 30)
         : 0;
-    const skArr =
-      skillIdx !== undefined ? (skillIdx < 30 ? c.s0 : c.s1) : null;
+    const skArr = skillIdx !== undefined ? (skillIdx < 30 ? colS0 : colS1) : null;
 
     for (let i = 0; i < h.n; i++) {
-      const hitAi = aiBit !== 0 && (c.am[i] & aiBit) !== 0;
+      const hitAi = aiBit !== 0 && (colAm[i] & aiBit) !== 0;
       const hitSk = skArr !== null && (skArr[i] & skBit) !== 0;
       if (hitAi || hitSk) {
         matched.push({ ...materializeJob(h, i), jobIdx: i });
@@ -211,8 +227,8 @@ export function resolveAndAnalyzeCompact(
 
     const label =
       aiTermIdx !== undefined
-        ? h.raw.aiTerms[aiTermIdx]
-        : h.raw.skills[skillIdx!];
+        ? manifest.aiTerms[aiTermIdx]
+        : manifest.skills[skillIdx!];
 
     return computeMetricsFromMatched(matched, {
       query: trimmed,
@@ -222,19 +238,22 @@ export function resolveAndAnalyzeCompact(
       totalBoards,
       totalIndexJobs,
       now,
-      aiTermFilter: aiTermIdx !== undefined ? h.raw.aiTerms[aiTermIdx] : undefined,
-      skillFilter: skillIdx !== undefined ? h.raw.skills[skillIdx] : undefined,
+      aiTermFilter: aiTermIdx !== undefined ? manifest.aiTerms[aiTermIdx] : undefined,
+      skillFilter: skillIdx !== undefined ? manifest.skills[skillIdx] : undefined,
     });
   }
 
   // 5. Location / Remote match (e.g., "Remote", "San Francisco", "NYC", "London")
   const locPreset = LOCATION_PRESETS.find((p) => p.aliases.includes(clean));
   if (locPreset) {
+    const lMask = new Uint8Array(h.lowerLocs.length);
+    for (let li = 0; li < h.lowerLocs.length; li++) {
+      if (locPreset.match(h.lowerLocs[li])) lMask[li] = 1;
+    }
+    const isRemotePreset = locPreset.label === "Remote";
     const matched: Array<IndexedJob & { jobIdx: number }> = [];
     for (let i = 0; i < h.n; i++) {
-      const locStr = h.lowerLoc[c.l[i]];
-      const isRemFlag = locPreset.label === "Remote" && (c.f[i] & 16) !== 0;
-      if (isRemFlag || locPreset.match(locStr)) {
+      if ((isRemotePreset && (colF[i] & 16) !== 0) || lMask[colL[i]]) {
         matched.push({ ...materializeJob(h, i), jobIdx: i });
       }
     }
@@ -250,24 +269,27 @@ export function resolveAndAnalyzeCompact(
     });
   }
 
-  // 6. Multi-field keyword fallback across title + company + dept + location
+  // 6. Multi-field keyword fallback via dictionary bitsets
   const tokens = clean.split(/[\s/-]+/).filter((t) => t.length >= 2);
   const matched: Array<IndexedJob & { jobIdx: number }> = [];
   if (tokens.length > 0) {
+    const tokenMasks = tokens.map((tok) => {
+      const tM = new Uint8Array(h.lowerTitles.length);
+      for (let i = 0; i < h.lowerTitles.length; i++) if (h.lowerTitles[i].includes(tok)) tM[i] = 1;
+      const bM = new Uint8Array(h.boards.length);
+      for (let i = 0; i < h.boards.length; i++) if (h.boards[i].lowerCompany.includes(tok)) bM[i] = 1;
+      const lM = new Uint8Array(h.lowerLocs.length);
+      for (let i = 0; i < h.lowerLocs.length; i++) if (h.lowerLocs[i].includes(tok)) lM[i] = 1;
+      const dM = new Uint8Array(h.lowerDepts.length);
+      for (let i = 0; i < h.lowerDepts.length; i++) if (h.lowerDepts[i].includes(tok)) dM[i] = 1;
+      return { t: tM, b: bM, l: lM, d: dM };
+    });
+
     for (let i = 0; i < h.n; i++) {
-      const titleL = h.lowerTitle[i];
-      const compL = h.boards[c.b[i]].lowerCompany;
-      const deptL = h.lowerDept[c.d[i]];
-      const locL = h.lowerLoc[c.l[i]];
       let ok = true;
-      for (let k = 0; k < tokens.length; k++) {
-        const tok = tokens[k];
-        if (
-          !titleL.includes(tok) &&
-          !compL.includes(tok) &&
-          !deptL.includes(tok) &&
-          !locL.includes(tok)
-        ) {
+      for (let k = 0; k < tokenMasks.length; k++) {
+        const tm = tokenMasks[k];
+        if (!tm.t[colT[i]] && !tm.b[colB[i]] && !tm.l[colL[i]] && !tm.d[colD[i]]) {
           ok = false;
           break;
         }
@@ -280,7 +302,7 @@ export function resolveAndAnalyzeCompact(
 
   return computeMetricsFromMatched(matched, {
     query: trimmed,
-    normalizedRole: trimmed || "All Roles",
+    normalizedRole: trimmed || "All Live Jobs",
     entityKind: matched.length > 0 ? "role" : "keyword",
     matchStrategy: matched.length > 0 ? "fuzzy" : "no_match",
     totalBoards,
@@ -293,13 +315,12 @@ export function getAutocompleteSuggestions(
   rawQuery: string,
   h: HydratedCompactIndex | null,
   fallbackLeaderboard: RoleAnalysisResult[],
-  fallbackBoards: Array<{ token: string; company: string; ats?: string; count: number }>,
+  fallbackBoards: Array<{ token: string; company: string; ats?: string; count: number; key?: string }>,
 ): AutocompleteItem[] {
   const q = rawQuery.trim().toLowerCase();
   const items: AutocompleteItem[] = [];
 
   if (!q) {
-    // Popular starter suggestions
     for (const row of fallbackLeaderboard.slice(0, 4)) {
       items.push({
         kind: "ROLE",
@@ -317,9 +338,9 @@ export function getAutocompleteSuggestions(
         kind: "COMPANY",
         label: b.company,
         query: b.company,
-        meta: `${b.count.toLocaleString("en-US")} live roles · ${(b as HydratedBoardInfo).ats || "ATS"}`,
+        meta: `${b.count.toLocaleString("en-US")} live roles · ${b.ats || "ATS"}`,
         count: b.count,
-        companyKey: (b as HydratedBoardInfo).key,
+        companyKey: b.key,
       });
     }
     return items;
@@ -347,7 +368,10 @@ export function getAutocompleteSuggestions(
     }
   } else {
     for (const b of fallbackBoards
-      .filter((x) => x.company.toLowerCase().includes(q) || x.token.toLowerCase().includes(q))
+      .filter(
+        (x) =>
+          x.company.toLowerCase().includes(q) || x.token.toLowerCase().includes(q),
+      )
       .slice(0, 3)) {
       items.push({
         kind: "COMPANY",
@@ -355,6 +379,7 @@ export function getAutocompleteSuggestions(
         query: b.company,
         meta: `${b.count.toLocaleString("en-US")} live roles`,
         count: b.count,
+        companyKey: b.key,
       });
     }
   }
@@ -379,15 +404,15 @@ export function getAutocompleteSuggestions(
   }
 
   // 3. Skills & AI terms (up to 3)
-  if (h) {
+  if (h && h.fullyLoaded) {
     const seen = new Set<string>();
-    for (const term of h.raw.aiTerms) {
+    for (const term of h.manifest.aiTerms) {
       if (term.toLowerCase().includes(q) && !seen.has(term.toLowerCase())) {
         seen.add(term.toLowerCase());
         const idx = h.aiTermToIdx.get(term.toLowerCase())!;
         const bit = 1 << idx;
         let cnt = 0;
-        for (let i = 0; i < h.n; i++) if (h.raw.c.am[i] & bit) cnt++;
+        for (let i = 0; i < h.n; i++) if (h.colAm[i] & bit) cnt++;
         items.push({
           kind: "SKILL",
           label: term,
@@ -398,12 +423,12 @@ export function getAutocompleteSuggestions(
         if (seen.size >= 2) break;
       }
     }
-    for (const sk of h.raw.skills) {
+    for (const sk of h.manifest.skills) {
       if (sk.toLowerCase().includes(q) && !seen.has(sk.toLowerCase())) {
         seen.add(sk.toLowerCase());
         const idx = h.skillToIdx.get(sk.toLowerCase())!;
         const bit = idx < 30 ? 1 << idx : 1 << (idx - 30);
-        const arr = idx < 30 ? h.raw.c.s0 : h.raw.c.s1;
+        const arr = idx < 30 ? h.colS0 : h.colS1;
         let cnt = 0;
         for (let i = 0; i < h.n; i++) if (arr[i] & bit) cnt++;
         items.push({
@@ -420,7 +445,10 @@ export function getAutocompleteSuggestions(
 
   // 4. Locations (up to 2)
   for (const loc of LOCATION_PRESETS) {
-    if (loc.label.toLowerCase().includes(q) || loc.aliases.some((a) => a.includes(q))) {
+    if (
+      loc.label.toLowerCase().includes(q) ||
+      loc.aliases.some((a) => a.includes(q))
+    ) {
       items.push({
         kind: "LOCATION",
         label: loc.label,
@@ -432,19 +460,25 @@ export function getAutocompleteSuggestions(
   }
 
   // 5. Direct Live Jobs (up to 3 when query >= 3 chars)
-  if (h && q.length >= 3) {
+  if (h && h.loadedCount > 0 && q.length >= 3) {
+    const tHit = new Uint8Array(h.lowerTitles.length);
+    for (let ti = 0; ti < h.lowerTitles.length; ti++) {
+      if (h.lowerTitles[ti].includes(q)) tHit[ti] = 1;
+    }
     let added = 0;
     const seenCompanies = new Set<number>();
-    for (let i = 0; i < h.n && added < 3; i++) {
-      if (h.lowerTitle[i].includes(q)) {
-        const bIdx = h.raw.c.b[i];
+    const scanLimit = Math.min(h.n, 60000);
+    for (let i = 0; i < scanLimit && added < 3; i++) {
+      if (!h.colId[i]) continue;
+      if (tHit[h.colT[i]]) {
+        const bIdx = h.colB[i];
         if (seenCompanies.has(bIdx) && added < 2) continue;
         seenCompanies.add(bIdx);
         const b = h.boards[bIdx];
         items.push({
           kind: "LIVE_JOB",
-          label: h.raw.c.t[i],
-          query: h.raw.c.t[i],
+          label: h.manifest.titles[h.colT[i]],
+          query: h.manifest.titles[h.colT[i]],
           meta: `${b.company} · ${b.ats} · Verify Live`,
           jobIdx: i,
         });

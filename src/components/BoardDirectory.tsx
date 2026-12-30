@@ -1,5 +1,13 @@
 import React, { useMemo, useState } from "react";
-import { CheckCircle2, ExternalLink, Loader2, Radio, Search } from "lucide-react";
+import {
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  ExternalLink,
+  Loader2,
+  Radio,
+  Search,
+} from "lucide-react";
 import type { AtsId, AtsPlatform } from "../lib/greenhouse";
 
 export interface BoardDirectoryRow {
@@ -34,6 +42,7 @@ export interface LiveBoardProof {
 
 interface BoardDirectoryProps {
   boards: BoardDirectoryRow[];
+  totalBoardsCount: number;
   fetchedAtEt: string;
   boardCache: Record<string, LiveBoardProof>;
   onCacheBoardProof: (key: string, proof: LiveBoardProof) => void;
@@ -41,8 +50,11 @@ interface BoardDirectoryProps {
   onInspectCompany: (companyName: string) => void;
 }
 
+const PAGE_SIZE = 50;
+
 export const BoardDirectory: React.FC<BoardDirectoryProps> = ({
   boards,
+  totalBoardsCount,
   fetchedAtEt,
   boardCache,
   onCacheBoardProof,
@@ -52,14 +64,17 @@ export const BoardDirectory: React.FC<BoardDirectoryProps> = ({
   const [search, setSearch] = useState("");
   const [atsFilter, setAtsFilter] = useState<"ALL" | AtsPlatform>("ALL");
   const [sortBy, setSortBy] = useState<"jobs" | "aiPct" | "seniorPct" | "name">("jobs");
+  const [page, setPage] = useState(1);
   const [pingingKey, setPingingKey] = useState<string | null>(null);
 
   const countsByAts = useMemo(() => {
     const map: Record<string, number> = {
       Greenhouse: 0,
       Ashby: 0,
-      SmartRecruiters: 0,
+      Recruitee: 0,
       Lever: 0,
+      Pinpoint: 0,
+      SmartRecruiters: 0,
     };
     for (const b of boards) map[b.ats] = (map[b.ats] || 0) + 1;
     return map;
@@ -70,7 +85,11 @@ export const BoardDirectory: React.FC<BoardDirectoryProps> = ({
     return boards
       .filter((b) => {
         if (atsFilter !== "ALL" && b.ats !== atsFilter) return false;
-        if (q && !b.company.toLowerCase().includes(q) && !b.token.toLowerCase().includes(q)) {
+        if (
+          q &&
+          !b.company.toLowerCase().includes(q) &&
+          !b.token.toLowerCase().includes(q)
+        ) {
           return false;
         }
         return true;
@@ -82,6 +101,11 @@ export const BoardDirectory: React.FC<BoardDirectoryProps> = ({
         return b.count - a.count;
       });
   }, [boards, search, atsFilter, sortBy]);
+
+  const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+  const safePage = Math.min(page, totalPages);
+  const startIdx = (safePage - 1) * PAGE_SIZE;
+  const pageRows = filtered.slice(startIdx, startIdx + PAGE_SIZE);
 
   const handlePing = async (board: BoardDirectoryRow) => {
     setPingingKey(board.key);
@@ -102,14 +126,17 @@ export const BoardDirectory: React.FC<BoardDirectoryProps> = ({
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <div className="font-mono-tech text-[11px] uppercase tracking-[0.08em] text-[#9A9EA6]">
-            03 // 136 VERIFIED OFFICIAL COMPANY ATS BOARDS
+            03 // {totalBoardsCount.toLocaleString("en-US")} VERIFIED DIRECT-EMPLOYER ATS BOARDS (6 PLATFORMS)
           </div>
           <h2 className="mt-1 font-display text-[24px] font-semibold tracking-[-0.03em] text-[#F4F4F0] sm:text-[30px]">
             Live Employer Board Directory &amp; Real-Time API Audit
           </h2>
         </div>
         <div className="font-mono-tech text-[11.5px] text-[#9A9EA6]">
-          Snapshot: {fetchedAtEt} · Click &quot;Ping Live API&quot; on any company to verify live count
+          Snapshot: {fetchedAtEt} · Showing{" "}
+          {filtered.length === 0 ? 0 : startIdx + 1}-
+          {Math.min(filtered.length, startIdx + PAGE_SIZE)} of{" "}
+          {filtered.length.toLocaleString("en-US")} boards
         </div>
       </div>
 
@@ -118,17 +145,25 @@ export const BoardDirectory: React.FC<BoardDirectoryProps> = ({
         <div className="flex flex-wrap items-center gap-1.5 font-mono-tech text-[11px]">
           {(
             [
-              ["ALL", `All (${boards.length})`],
-              ["Greenhouse", `Greenhouse (${countsByAts.Greenhouse})`],
-              ["Ashby", `Ashby (${countsByAts.Ashby})`],
-              ["SmartRecruiters", `SmartRecruiters (${countsByAts.SmartRecruiters})`],
-              ["Lever", `Lever (${countsByAts.Lever})`],
+              ["ALL", `All (${boards.length.toLocaleString("en-US")})`],
+              ["Greenhouse", `Greenhouse (${countsByAts.Greenhouse.toLocaleString("en-US")})`],
+              ["Ashby", `Ashby (${countsByAts.Ashby.toLocaleString("en-US")})`],
+              ["Recruitee", `Recruitee (${countsByAts.Recruitee.toLocaleString("en-US")})`],
+              ["Lever", `Lever (${countsByAts.Lever.toLocaleString("en-US")})`],
+              ["Pinpoint", `Pinpoint (${countsByAts.Pinpoint.toLocaleString("en-US")})`],
+              [
+                "SmartRecruiters",
+                `SmartRecruiters (${countsByAts.SmartRecruiters.toLocaleString("en-US")})`,
+              ],
             ] as Array<["ALL" | AtsPlatform, string]>
           ).map(([ats, label]) => (
             <button
               key={ats}
               type="button"
-              onClick={() => setAtsFilter(ats)}
+              onClick={() => {
+                setAtsFilter(ats);
+                setPage(1);
+              }}
               className={`min-h-[34px] border px-2.5 uppercase tracking-[0.04em] transition ${
                 atsFilter === ats
                   ? "border-[#F4F4F0] bg-[#F4F4F0] text-[#07080A] font-semibold"
@@ -146,15 +181,21 @@ export const BoardDirectory: React.FC<BoardDirectoryProps> = ({
             <input
               type="text"
               value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search 136 companies..."
+              onChange={(e) => {
+                setSearch(e.target.value);
+                setPage(1);
+              }}
+              placeholder={`Search ${totalBoardsCount.toLocaleString("en-US")} companies...`}
               className="h-9 w-full border border-[rgba(255,255,255,0.14)] bg-[#090B0E] pl-8 pr-3 text-[13px] text-[#F4F4F0] placeholder-[#5C616B] focus:border-[#F4F4F0] focus:outline-none"
             />
           </div>
           <select
             aria-label="Sort boards"
             value={sortBy}
-            onChange={(e) => setSortBy(e.target.value as typeof sortBy)}
+            onChange={(e) => {
+              setSortBy(e.target.value as typeof sortBy);
+              setPage(1);
+            }}
             className="h-9 border border-[rgba(255,255,255,0.14)] bg-[#090B0E] px-3 font-mono-tech text-[11px] text-[#F4F4F0] focus:border-[#F4F4F0] focus:outline-none"
           >
             <option value="jobs">Sort: Open Roles</option>
@@ -177,7 +218,7 @@ export const BoardDirectory: React.FC<BoardDirectoryProps> = ({
         </div>
 
         <div className="divide-y divide-[rgba(255,255,255,0.07)]">
-          {filtered.map((b) => {
+          {pageRows.map((b) => {
             const proof = boardCache[b.key];
             const isPinging = pingingKey === b.key;
 
@@ -272,6 +313,36 @@ export const BoardDirectory: React.FC<BoardDirectoryProps> = ({
             );
           })}
         </div>
+
+        {/* Pagination Bar */}
+        {filtered.length > PAGE_SIZE && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[rgba(255,255,255,0.09)] bg-[#090B0E] px-4 py-3 font-mono-tech text-[11px] text-[#9A9EA6]">
+            <span>
+              Page {safePage} of {totalPages.toLocaleString("en-US")} ·{" "}
+              {filtered.length.toLocaleString("en-US")} boards
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={safePage <= 1}
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+                className="flex h-8 items-center gap-1 border border-[rgba(255,255,255,0.16)] bg-[#14171D] px-3 text-[#F4F4F0] disabled:opacity-35"
+              >
+                <ChevronLeft className="h-3.5 w-3.5" />
+                Prev
+              </button>
+              <button
+                type="button"
+                disabled={safePage >= totalPages}
+                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                className="flex h-8 items-center gap-1 border border-[rgba(255,255,255,0.16)] bg-[#14171D] px-3 text-[#F4F4F0] disabled:opacity-35"
+              >
+                Next
+                <ChevronRight className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
       </div>
     </section>
   );

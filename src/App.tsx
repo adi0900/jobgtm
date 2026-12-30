@@ -5,14 +5,15 @@ import {
   type AppMeta,
 } from "./components/HiringOrCookedApp";
 import type { BoardDirectoryRow } from "./components/BoardDirectory";
-import type { RoleAnalysisResult } from "./lib/analyzer";
+import type { RoleAnalysisResult, SampleJobItem } from "./lib/analyzer";
 
 interface InitialStateData {
   meta: AppMeta;
   boards: BoardDirectoryRow[];
-  initialAnalysis: RoleAnalysisResult;
+  globalAnalysis: RoleAnalysisResult;
+  initialLiveFeed: SampleJobItem[];
   leaderboard: RoleAnalysisResult[];
-  presets: Record<string, RoleAnalysisResult>;
+  presetAliases: Record<string, string>;
 }
 
 const data = initialState as unknown as InitialStateData;
@@ -20,9 +21,10 @@ const data = initialState as unknown as InitialStateData;
 export default function App() {
   return (
     <HiringOrCookedApp
-      initialAnalysis={data.initialAnalysis}
+      globalAnalysis={data.globalAnalysis}
+      initialLiveFeed={data.initialLiveFeed}
       initialLeaderboard={data.leaderboard}
-      initialPresets={data.presets}
+      presetAliases={data.presetAliases || {}}
       initialCommunity={{
         totalChecks: 0,
         checksByRole: {},

@@ -13,6 +13,7 @@ import {
 } from "./taxonomy.ts";
 
 export type VerdictCode =
+  | "GLOBAL_MARKET"
   | "HIRING"
   | "AI-SHIFTED"
   | "COOKED"
@@ -23,6 +24,7 @@ export type VerdictCode =
   | "NO_MATCH";
 
 export type EntityKind =
+  | "global"
   | "role"
   | "physical_trade"
   | "company"
@@ -80,6 +82,7 @@ export interface RoleAnalysisResult {
   locationFilter?: string;
   roleId?: string;
   matchStrategy:
+    | "global"
     | "taxonomy"
     | "fuzzy"
     | "physical_trade"
@@ -239,6 +242,7 @@ export function computeMetricsFromMatched<T extends IndexedJob & { jobIdx?: numb
     skillFilter?: string;
     aiTermFilter?: string;
     locationFilter?: string;
+    sampleLimit?: number;
   },
 ): RoleAnalysisResult {
   const openRoles = matched.length;
@@ -311,17 +315,20 @@ export function computeMetricsFromMatched<T extends IndexedJob & { jobIdx?: numb
   const fresh7dPct = pct(fresh7dCount, openRoles);
   const fresh30dPct = pct(fresh30dCount, openRoles);
 
+  const isLargeIndex = meta.totalBoards >= 500;
+  const volDenom = isLargeIndex ? Math.log10(20000) : Math.log10(2500);
+  const breadthDiv = isLargeIndex
+    ? Math.max(1, meta.totalBoards * 0.25)
+    : Math.max(1, meta.totalBoards * 0.65);
+
   const volumeComponent =
     openRoles === 0
       ? 0
-      : Math.min(100, round1((Math.log10(openRoles + 1) / Math.log10(2500)) * 100));
+      : Math.min(100, round1((Math.log10(openRoles + 1) / volDenom) * 100));
   const breadthComponent =
     companiesHiring === 0
       ? 0
-      : Math.min(
-          100,
-          round1((companiesHiring / Math.max(1, meta.totalBoards * 0.65)) * 100),
-        );
+      : Math.min(100, round1((companiesHiring / breadthDiv) * 100));
   const freshnessComponent = Math.min(100, round1(fresh30dPct));
 
   const demandScore = Math.round(
@@ -333,7 +340,17 @@ export function computeMetricsFromMatched<T extends IndexedJob & { jobIdx?: numb
   let verdictSummary: string;
   let ruleApplied: string;
 
-  if (meta.entityKind === "company") {
+  const cookedBreadthFloor = isLargeIndex ? 5 : 18;
+  const cookedRoleFloor = isLargeIndex ? 250 : 100;
+  const hiringBreadthFloor = isLargeIndex ? 15 : 40;
+  const hiringRoleFloor = isLargeIndex ? 2000 : 350;
+
+  if (meta.entityKind === "global") {
+    verdict = "GLOBAL_MARKET";
+    verdictLabel = "GLOBAL LIVE INDEX";
+    verdictSummary = `${openRoles.toLocaleString("en-US")} verified live openings across ${companiesHiring.toLocaleString("en-US")} direct-employer boards on 6 official ATS APIs (${aiRequiredPct}% cite AI/LLM, ${seniorPlusPct}% Senior+ vs ${juniorEntryPct}% Junior).`;
+    ruleApplied = "entityKind === global -> GLOBAL_MARKET";
+  } else if (meta.entityKind === "company") {
     verdict = "COMPANY_BOARD";
     verdictLabel = `${(meta.companyAts || "ATS").toUpperCase()} LIVE BOARD`;
     verdictSummary = `${openRoles.toLocaleString("en-US")} verified live openings on ${meta.normalizedRole}'s official ${meta.companyAts || "ATS"} board, with ${aiRequiredPct}% citing AI/LLM and ${seniorPlusPct}% at Senior+.`;
@@ -343,54 +360,57 @@ export function computeMetricsFromMatched<T extends IndexedJob & { jobIdx?: numb
     verdictLabel = openRoles > 0 ? "SKILL / AI SIGNAL" : "0 MATCHES";
     verdictSummary =
       openRoles > 0
-        ? `${openRoles.toLocaleString("en-US")} live openings across ${companiesHiring}/${meta.totalBoards} boards explicitly cite "${meta.normalizedRole}", with ${seniorPlusPct}% at Senior+ and ${fresh7dPct}% updated in 7d.`
-        : `0 live openings mention "${meta.normalizedRole}" across ${meta.totalBoards} verified boards.`;
+        ? `${openRoles.toLocaleString("en-US")} live openings across ${companiesHiring.toLocaleString("en-US")}/${meta.totalBoards.toLocaleString("en-US")} boards explicitly cite "${meta.normalizedRole}", with ${seniorPlusPct}% at Senior+ and ${fresh7dPct}% updated in 7d.`
+        : `0 live openings mention "${meta.normalizedRole}" across ${meta.totalBoards.toLocaleString("en-US")} verified boards.`;
     ruleApplied = "entityKind === skill -> SKILL_SIGNAL";
   } else if (meta.entityKind === "location") {
     verdict = openRoles > 0 ? "LOCATION_SLICE" : "NO_MATCH";
     verdictLabel = openRoles > 0 ? "LOCATION SLICE" : "0 MATCHES";
     verdictSummary =
       openRoles > 0
-        ? `${openRoles.toLocaleString("en-US")} live "${meta.normalizedRole}" roles across ${companiesHiring}/${meta.totalBoards} boards (${aiRequiredPct}% cite AI/LLM, ${seniorPlusPct}% Senior+).`
-        : `0 live openings match location "${meta.normalizedRole}" across ${meta.totalBoards} verified boards.`;
+        ? `${openRoles.toLocaleString("en-US")} live "${meta.normalizedRole}" roles across ${companiesHiring.toLocaleString("en-US")}/${meta.totalBoards.toLocaleString("en-US")} boards (${aiRequiredPct}% cite AI/LLM, ${seniorPlusPct}% Senior+).`
+        : `0 live openings match location "${meta.normalizedRole}" across ${meta.totalBoards.toLocaleString("en-US")} verified boards.`;
     ruleApplied = "entityKind === location -> LOCATION_SLICE";
-  } else if (meta.physicalTrade && openRoles <= 10) {
+  } else if (meta.physicalTrade && openRoles <= 50) {
     verdict = "SAFE_PHYSICAL";
     verdictLabel = "OFF THE RADAR · SAFE";
     verdictSummary =
       openRoles > 0
         ? `${openRoles} live site openings at ${topCompaniesPreview(companyMap)} with ${aiRequiredPct}% AI mention. Hands-on physical trades sit outside software automation.`
-        : `0 openings across ${meta.totalBoards} company boards. Physical hands-on trades sit completely outside software automation.`;
-    ruleApplied = "physicalTrade && openRoles <= 10 -> SAFE_PHYSICAL";
+        : `0 openings across ${meta.totalBoards.toLocaleString("en-US")} company boards. Physical hands-on trades sit completely outside software automation.`;
+    ruleApplied = "physicalTrade && openRoles <= 50 -> SAFE_PHYSICAL";
   } else if (openRoles === 0 && meta.matchStrategy === "no_match") {
     verdict = "NO_MATCH";
     verdictLabel = "0 MATCHING ROLES";
-    verdictSummary = `0 live openings matched "${meta.query}" across ${meta.totalBoards} verified boards (${meta.totalIndexJobs.toLocaleString("en-US")} jobs). Try a role, company, skill, or location below.`;
+    verdictSummary = `0 live openings matched "${meta.query}" across ${meta.totalBoards.toLocaleString("en-US")} verified boards (${meta.totalIndexJobs.toLocaleString("en-US")} jobs). Try a role, company, skill, or location below.`;
     ruleApplied = "openRoles === 0 (unrecognized query) -> NO_MATCH";
-  } else if (openRoles < 100 || breadthPct < 18 || demandScore <= 52) {
+  } else if (
+    openRoles < cookedRoleFloor ||
+    breadthPct < cookedBreadthFloor ||
+    demandScore <= 52
+  ) {
     verdict = "COOKED";
     verdictLabel = "COOKED";
-    verdictSummary = `Only ${openRoles} live roles across ${companiesHiring}/${meta.totalBoards} boards (${shareOfIndexPct}% of index), with ${aiRequiredPct}% citing AI and ${seniorPlusPct}% at Senior+.`;
-    ruleApplied = "openRoles < 100 || breadthPct < 18% || demandScore <= 52 -> COOKED";
+    verdictSummary = `Only ${openRoles.toLocaleString("en-US")} live roles across ${companiesHiring.toLocaleString("en-US")}/${meta.totalBoards.toLocaleString("en-US")} boards (${shareOfIndexPct}% of index), with ${aiRequiredPct}% citing AI and ${seniorPlusPct}% at Senior+.`;
+    ruleApplied = `openRoles < ${cookedRoleFloor} || breadthPct < ${cookedBreadthFloor}% || demandScore <= 52 -> COOKED`;
   } else if (
     meta.roleId === "ai-ml-engineer" ||
-    (demandScore >= 85 && openRoles >= 350 && breadthPct >= 40)
+    (demandScore >= 82 && openRoles >= hiringRoleFloor && breadthPct >= hiringBreadthFloor)
   ) {
     verdict = "HIRING";
     verdictLabel = "HIRING";
-    verdictSummary = `${openRoles.toLocaleString("en-US")} live roles across ${companiesHiring}/${meta.totalBoards} boards, with ${aiRequiredPct}% citing AI, LLM, or agents and ${seniorPlusPct}% at Senior+.`;
-    ruleApplied =
-      "ai-ml-engineer || (demandScore >= 85 && openRoles >= 350 && breadthPct >= 40%) -> HIRING";
+    verdictSummary = `${openRoles.toLocaleString("en-US")} live roles across ${companiesHiring.toLocaleString("en-US")}/${meta.totalBoards.toLocaleString("en-US")} boards, with ${aiRequiredPct}% citing AI, LLM, or agents and ${seniorPlusPct}% at Senior+.`;
+    ruleApplied = `ai-ml-engineer || (demandScore >= 82 && openRoles >= ${hiringRoleFloor} && breadthPct >= ${hiringBreadthFloor}%) -> HIRING`;
   } else if (aiRequiredPct >= 45) {
     verdict = "AI-SHIFTED";
     verdictLabel = "AI-SHIFTED";
-    verdictSummary = `${openRoles.toLocaleString("en-US")} live roles across ${companiesHiring}/${meta.totalBoards} boards, but ${aiRequiredPct}% cite AI, LLM, or agents and ${seniorPlusPct}% filter for Senior+.`;
-    ruleApplied = "demandScore 50-84 && aiRequiredPct >= 45 -> AI-SHIFTED";
+    verdictSummary = `${openRoles.toLocaleString("en-US")} live roles across ${companiesHiring.toLocaleString("en-US")}/${meta.totalBoards.toLocaleString("en-US")} boards, but ${aiRequiredPct}% cite AI, LLM, or agents and ${seniorPlusPct}% filter for Senior+.`;
+    ruleApplied = "demandScore 53-81 && aiRequiredPct >= 45 -> AI-SHIFTED";
   } else {
     verdict = "HIRING";
     verdictLabel = "HIRING";
-    verdictSummary = `${openRoles.toLocaleString("en-US")} live roles across ${companiesHiring}/${meta.totalBoards} boards (${fresh30dPct}% updated in the last 30 days).`;
-    ruleApplied = "demandScore >= 50 && aiRequiredPct < 45 -> HIRING";
+    verdictSummary = `${openRoles.toLocaleString("en-US")} live roles across ${companiesHiring.toLocaleString("en-US")}/${meta.totalBoards.toLocaleString("en-US")} boards (${fresh30dPct}% updated in the last 30 days).`;
+    ruleApplied = "demandScore >= 53 && aiRequiredPct < 45 -> HIRING";
   }
 
   const topCompanies = Array.from(companyMap.values())
@@ -402,7 +422,7 @@ export function computeMetricsFromMatched<T extends IndexedJob & { jobIdx?: numb
     .slice(0, 8)
     .map(([name, count]) => ({ name, count, pct: pct(count, openRoles) }));
 
-  const sampleJobs = pickDiverseSampleJobs(matched, 8);
+  const sampleJobs = pickDiverseSampleJobs(matched, meta.sampleLimit ?? 8);
 
   const topSkillsToUnlock: CountItem[] = Array.from(skillCounts.entries())
     .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))

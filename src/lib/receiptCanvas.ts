@@ -10,6 +10,11 @@ const VERDICT_PALETTE: Record<
   string,
   { accent: string; tint: string; border: string }
 > = {
+  GLOBAL_MARKET: {
+    accent: "#22C55E",
+    tint: "rgba(34, 197, 94, 0.14)",
+    border: "#22C55E",
+  },
   HIRING: {
     accent: "#22C55E",
     tint: "rgba(34, 197, 94, 0.14)",
@@ -153,7 +158,7 @@ export async function renderReceiptPng(
   ctx.fillStyle = "#9A9EA6";
   ctx.fillText("JOBGTM · LIVE MARKET RECEIPT", pad + 28, 76);
 
-  const rightHeader = `4 ATS · ${meta.totalBoards} BOARDS · ${meta.totalJobs.toLocaleString("en-US")} LIVE JOBS · ${meta.fetchedAtEt}`;
+  const rightHeader = `6 ATS · ${meta.totalBoards.toLocaleString("en-US")} BOARDS · ${meta.totalJobs.toLocaleString("en-US")} LIVE JOBS · ${meta.fetchedAtEt}`;
   ctx.font = '500 12px "JetBrains Mono", monospace';
   const rhW = ctx.measureText(rightHeader).width;
   ctx.fillStyle = "#22C55E";
@@ -238,7 +243,7 @@ export async function renderReceiptPng(
       num: "01",
       label: "LIVE OPEN ROLES",
       val: analysis.openRoles.toLocaleString("en-US"),
-      sub: `${analysis.companiesHiring} / ${analysis.totalBoards} boards hiring`,
+      sub: `${analysis.companiesHiring.toLocaleString("en-US")} / ${analysis.totalBoards.toLocaleString("en-US")} boards hiring`,
       color: "#F4F4F0",
     },
     {
@@ -349,7 +354,7 @@ export async function renderReceiptPng(
   ctx.font = '400 12px "JetBrains Mono", monospace';
   ctx.fillStyle = "#5C616B";
   ctx.fillText(
-    "Verified via live public ATS APIs (Greenhouse · Ashby · SmartRecruiters · Lever)",
+    "Verified via 6 live ATS APIs (Greenhouse · Ashby · Recruitee · Lever · Pinpoint · SmartRecruiters)",
     pad + 28,
     622,
   );

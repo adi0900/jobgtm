@@ -1,6 +1,7 @@
 /// <reference types="@cloudflare/workers-types" />
 import {
-  VERIFIED_BOARDS_MAP,
+  getVerifiedBoard,
+  VERIFIED_BOARDS_COUNT,
   type VerifiedBoardEntry,
 } from "./generated/verified-boards.ts";
 import {
@@ -17,6 +18,7 @@ export interface Env {
 }
 
 type VerdictCode =
+  | "GLOBAL_MARKET"
   | "HIRING"
   | "AI-SHIFTED"
   | "COOKED"
@@ -27,6 +29,7 @@ type VerdictCode =
   | "NO_MATCH";
 
 const ALLOWED_VERDICTS = new Set<VerdictCode>([
+  "GLOBAL_MARKET",
   "HIRING",
   "AI-SHIFTED",
   "COOKED",
@@ -42,9 +45,11 @@ const ALLOWED_ATS = new Set<AtsId>([
   "ashby",
   "lever",
   "smartrecruiters",
+  "recruitee",
+  "pinpoint",
 ]);
 
-const SAFE_ID_RX = /^[a-zA-Z0-9_-]{1,80}$/;
+const SAFE_ID_RX = /^[a-zA-Z0-9_-]{1,120}$/;
 
 interface CommunitySummary {
   totalChecks: number;
@@ -157,7 +162,8 @@ async function fetchWithTimeout(
     const res = await fetch(url, {
       headers: {
         accept,
-        "user-agent": "JobGTM-LiveVerifier/2.0 (+https://jobgtm.motionviz.workers.dev)",
+        "user-agent":
+          "JobGTM-LiveVerifier/3.0 (+https://jobgtm.motionviz.workers.dev)",
       },
       signal: controller.signal,
     });
@@ -165,6 +171,74 @@ async function fetchWithTimeout(
   } finally {
     clearTimeout(timer);
   }
+}
+
+/**
+ * Memory-safe streaming token counter for huge (>10 MB) Ashby / Recruitee board JSONs.
+ * Keeps peak Worker isolate RAM < 1 MB regardless of payload size.
+ */
+async function streamCountMarker(
+  res: Response,
+  marker: string,
+): Promise<number> {
+  if (!res.body) return 0;
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let carry = "";
+  let count = 0;
+  const overlap = Math.max(0, marker.length - 1);
+
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    const chunk = carry + decoder.decode(value, { stream: true });
+    let pos = 0;
+    while (true) {
+      const idx = chunk.indexOf(marker, pos);
+      if (idx === -1) break;
+      count++;
+      pos = idx + marker.length;
+    }
+    carry = overlap > 0 ? chunk.slice(-overlap) : "";
+  }
+  return count;
+}
+
+function parseJsonLdJobPosting(html: string): {
+  title?: string;
+  description?: string;
+  datePosted?: string;
+  hiringOrganization?: { name?: string };
+  jobLocation?:
+    | {
+        address?: {
+          addressLocality?: string;
+          addressRegion?: string;
+          addressCountry?: string;
+        };
+      }
+    | Array<{
+        address?: {
+          addressLocality?: string;
+          addressRegion?: string;
+          addressCountry?: string;
+        };
+      }>;
+} | null {
+  const rx =
+    /<script[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = rx.exec(html)) !== null) {
+    try {
+      const parsed = JSON.parse(m[1]) as Record<string, unknown>;
+      if (parsed && (parsed["@type"] === "JobPosting" || parsed.title)) {
+        return parsed as ReturnType<typeof parseJsonLdJobPosting>;
+      }
+    } catch {
+      // keep scanning subsequent JSON-LD scripts
+    }
+  }
+  return null;
 }
 
 async function verifyJobLive(
@@ -241,7 +315,6 @@ async function verifyJobLive(
     }
 
     if (board.atsId === "ashby") {
-      // Uses Ashby's lightweight 69.9 KB JobPosting JSON-LD page instead of the 14.4 MB full board JSON
       const officialJobUrl = `https://jobs.ashbyhq.com/${encToken}/${encId}`;
       const apiEndpoint = `https://api.ashbyhq.com/posting-api/job-board/${encToken}`;
       const { res, latencyMs } = await fetchWithTimeout(
@@ -271,10 +344,8 @@ async function verifyJobLive(
         };
       }
       const html = await res.text();
-      const ldMatch = html.match(
-        /<script[^>]*type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/i,
-      );
-      if (!ldMatch) {
+      const ld = parseJsonLdJobPosting(html);
+      if (!ld) {
         return {
           live: false,
           httpStatus: 404,
@@ -295,20 +366,15 @@ async function verifyJobLive(
           rawSnippet: { httpStatus: res.status, jsonLdFound: false, ats: "Ashby" },
         };
       }
-      const ld = JSON.parse(ldMatch[1]) as {
-        title?: string;
-        description?: string;
-        datePosted?: string;
-        hiringOrganization?: { name?: string };
-        jobLocation?:
-          | { address?: { addressLocality?: string; addressRegion?: string; addressCountry?: string } }
-          | Array<{ address?: { addressLocality?: string; addressRegion?: string; addressCountry?: string } }>;
-      };
       const plain = cleanDescription(ld.description || "");
       const title = ld.title || "";
       const locObj = Array.isArray(ld.jobLocation) ? ld.jobLocation[0] : ld.jobLocation;
       const addr = locObj?.address;
-      const locParts = [addr?.addressLocality, addr?.addressRegion, addr?.addressCountry].filter(Boolean);
+      const locParts = [
+        addr?.addressLocality,
+        addr?.addressRegion,
+        addr?.addressCountry,
+      ].filter(Boolean);
       return {
         live: true,
         httpStatus: res.status,
@@ -372,7 +438,9 @@ async function verifyJobLive(
         lists?: Array<{ text?: string; content?: string }>;
       };
       const listText = Array.isArray(data.lists)
-        ? data.lists.map((l) => `${l.text || ""} ${cleanDescription(l.content || "")}`).join(" ")
+        ? data.lists
+            .map((l) => `${l.text || ""} ${cleanDescription(l.content || "")}`)
+            .join(" ")
         : "";
       const plain = cleanDescription(
         `${data.descriptionPlain || ""} ${listText} ${data.additionalPlain || ""}`,
@@ -411,6 +479,195 @@ async function verifyJobLive(
       };
     }
 
+    if (board.atsId === "recruitee") {
+      const apiEndpoint = `https://${encToken}.recruitee.com/api/offers/${encId}`;
+      const { res, latencyMs } = await fetchWithTimeout(apiEndpoint, 8000);
+      if (!res.ok) {
+        return {
+          live: false,
+          httpStatus: res.status,
+          latencyMs,
+          verifiedAtEt,
+          cached: false,
+          ats: board.ats,
+          token: board.token,
+          id,
+          apiEndpoint,
+          officialJobUrl: `https://${encToken}.recruitee.com/o/${encId}`,
+          title: null,
+          company: board.company,
+          location: null,
+          updatedAt: null,
+          descriptionExcerpt: null,
+          matchedAiSnippets: [],
+          rawSnippet: { httpStatus: res.status, ats: "Recruitee", token: board.token, id },
+        };
+      }
+      const payload = (await res.json()) as {
+        offer?: {
+          id?: string | number;
+          slug?: string;
+          title?: string;
+          location?: string;
+          city?: string;
+          country?: string;
+          department?: string;
+          published_at?: string;
+          updated_at?: string;
+          careers_url?: string;
+          description?: string;
+          requirements?: string;
+          status?: string;
+          company_name?: string;
+        };
+      };
+      const o = payload.offer;
+      if (!o || o.status === "closed") {
+        return {
+          live: false,
+          httpStatus: 404,
+          latencyMs,
+          verifiedAtEt,
+          cached: false,
+          ats: board.ats,
+          token: board.token,
+          id,
+          apiEndpoint,
+          officialJobUrl: o?.careers_url || `https://${encToken}.recruitee.com/`,
+          title: o?.title || null,
+          company: board.company,
+          location: o?.location || null,
+          updatedAt: o?.updated_at || null,
+          descriptionExcerpt: null,
+          matchedAiSnippets: [],
+          rawSnippet: { status: o?.status || "missing", ats: "Recruitee" },
+        };
+      }
+      const plain = cleanDescription(`${o.description || ""} ${o.requirements || ""}`);
+      const title = o.title || "";
+      const location =
+        o.location || [o.city, o.country].filter(Boolean).join(", ") || null;
+      return {
+        live: true,
+        httpStatus: res.status,
+        latencyMs,
+        verifiedAtEt,
+        cached: false,
+        ats: board.ats,
+        token: board.token,
+        id,
+        apiEndpoint,
+        officialJobUrl:
+          o.careers_url || `https://${encToken}.recruitee.com/o/${o.slug || encId}`,
+        title: title || null,
+        company: o.company_name || board.company,
+        location,
+        updatedAt: o.updated_at || o.published_at || null,
+        descriptionExcerpt: plain.slice(0, 1200) || null,
+        matchedAiSnippets: extractAiSnippets(title, plain),
+        rawSnippet: {
+          id: o.id,
+          slug: o.slug,
+          title: o.title,
+          location,
+          department: o.department,
+          published_at: o.published_at,
+          careers_url: o.careers_url,
+          contentLength: plain.length,
+        },
+      };
+    }
+
+    if (board.atsId === "pinpoint") {
+      // Pinpoint single-posting verification uses Schema.org JobPosting JSON-LD on /en/postings/{uuid}
+      const officialJobUrl = `https://${encToken}.pinpointhq.com/en/postings/${encId}`;
+      const apiEndpoint = `https://${encToken}.pinpointhq.com/postings.json`;
+      const { res, latencyMs } = await fetchWithTimeout(
+        officialJobUrl,
+        8000,
+        "text/html,application/xhtml+xml",
+      );
+      if (!res.ok) {
+        return {
+          live: false,
+          httpStatus: res.status,
+          latencyMs,
+          verifiedAtEt,
+          cached: false,
+          ats: board.ats,
+          token: board.token,
+          id,
+          apiEndpoint,
+          officialJobUrl,
+          title: null,
+          company: board.company,
+          location: null,
+          updatedAt: null,
+          descriptionExcerpt: null,
+          matchedAiSnippets: [],
+          rawSnippet: { httpStatus: res.status, ats: "Pinpoint", token: board.token, id },
+        };
+      }
+      const html = await res.text();
+      const ld = parseJsonLdJobPosting(html);
+      if (!ld) {
+        return {
+          live: false,
+          httpStatus: 404,
+          latencyMs,
+          verifiedAtEt,
+          cached: false,
+          ats: board.ats,
+          token: board.token,
+          id,
+          apiEndpoint,
+          officialJobUrl,
+          title: null,
+          company: board.company,
+          location: null,
+          updatedAt: null,
+          descriptionExcerpt: null,
+          matchedAiSnippets: [],
+          rawSnippet: { httpStatus: res.status, jsonLdFound: false, ats: "Pinpoint" },
+        };
+      }
+      const plain = cleanDescription(ld.description || "");
+      const title = ld.title || "";
+      const locObj = Array.isArray(ld.jobLocation) ? ld.jobLocation[0] : ld.jobLocation;
+      const addr = locObj?.address;
+      const locParts = [
+        addr?.addressLocality,
+        addr?.addressRegion,
+        addr?.addressCountry,
+      ].filter(Boolean);
+      return {
+        live: true,
+        httpStatus: res.status,
+        latencyMs,
+        verifiedAtEt,
+        cached: false,
+        ats: board.ats,
+        token: board.token,
+        id,
+        apiEndpoint,
+        officialJobUrl,
+        title: title || null,
+        company: ld.hiringOrganization?.name || board.company,
+        location: locParts.length > 0 ? locParts.join(", ") : null,
+        updatedAt: ld.datePosted || null,
+        descriptionExcerpt: plain.slice(0, 1200) || null,
+        matchedAiSnippets: extractAiSnippets(title, plain),
+        rawSnippet: {
+          schemaType: "JobPosting (JSON-LD)",
+          title: ld.title,
+          datePosted: ld.datePosted,
+          organization: ld.hiringOrganization?.name || board.company,
+          location: locParts.join(", "),
+          descriptionLength: plain.length,
+        },
+      };
+    }
+
     // SmartRecruiters
     const apiEndpoint = `https://api.smartrecruiters.com/v1/companies/${encToken}/postings/${encId}`;
     const { res, latencyMs } = await fetchWithTimeout(apiEndpoint, 8000);
@@ -432,7 +689,12 @@ async function verifyJobLive(
         updatedAt: null,
         descriptionExcerpt: null,
         matchedAiSnippets: [],
-        rawSnippet: { httpStatus: res.status, ats: "SmartRecruiters", token: board.token, id },
+        rawSnippet: {
+          httpStatus: res.status,
+          ats: "SmartRecruiters",
+          token: board.token,
+          id,
+        },
       };
     }
     const data = (await res.json()) as {
@@ -526,6 +788,10 @@ async function verifyBoardLive(
     apiEndpoint = `https://api.ashbyhq.com/posting-api/job-board/${encToken}`;
   } else if (board.atsId === "lever") {
     apiEndpoint = `https://api.lever.co/v0/postings/${encToken}?mode=json`;
+  } else if (board.atsId === "recruitee") {
+    apiEndpoint = `https://${encToken}.recruitee.com/api/offers/`;
+  } else if (board.atsId === "pinpoint") {
+    apiEndpoint = `https://${encToken}.pinpointhq.com/postings.json`;
   } else {
     apiEndpoint = `https://api.smartrecruiters.com/v1/companies/${encToken}/postings?limit=1`;
   }
@@ -550,6 +816,12 @@ async function verifyBoardLive(
       };
     }
 
+    const contentLen = Number(res.headers.get("content-length") || "0");
+    const useStreaming =
+      contentLen > 10_000_000 ||
+      (board.atsId === "ashby" && board.snapshotCount > 400) ||
+      (board.atsId === "recruitee" && board.snapshotCount > 400);
+
     let liveJobCount: number | null = null;
     if (board.atsId === "greenhouse") {
       const data = (await res.json()) as {
@@ -563,11 +835,25 @@ async function verifyBoardLive(
             ? data.jobs.length
             : null;
     } else if (board.atsId === "ashby") {
-      const data = (await res.json()) as { jobs?: unknown[] };
-      liveJobCount = Array.isArray(data.jobs) ? data.jobs.length : null;
+      if (useStreaming) {
+        liveJobCount = await streamCountMarker(res, '"jobUrl":');
+      } else {
+        const data = (await res.json()) as { jobs?: unknown[] };
+        liveJobCount = Array.isArray(data.jobs) ? data.jobs.length : null;
+      }
     } else if (board.atsId === "lever") {
       const data = (await res.json()) as unknown[];
       liveJobCount = Array.isArray(data) ? data.length : null;
+    } else if (board.atsId === "recruitee") {
+      if (useStreaming) {
+        liveJobCount = await streamCountMarker(res, '"careers_url":');
+      } else {
+        const data = (await res.json()) as { offers?: unknown[] };
+        liveJobCount = Array.isArray(data.offers) ? data.offers.length : null;
+      }
+    } else if (board.atsId === "pinpoint") {
+      const data = (await res.json()) as { data?: unknown[] };
+      liveJobCount = Array.isArray(data.data) ? data.data.length : null;
     } else {
       const data = (await res.json()) as { totalFound?: number };
       liveJobCount = typeof data.totalFound === "number" ? data.totalFound : null;
@@ -664,13 +950,14 @@ export default {
       return jsonResponse({
         ok: true,
         service: "jobgtm",
-        version: 2,
-        verifiedBoards: VERIFIED_BOARDS_MAP.size,
+        version: 3,
+        verifiedBoards: VERIFIED_BOARDS_COUNT,
+        atsCount: 6,
         db: "d1",
       });
     }
 
-    // Real-Time Live ATS Proof: Single Job
+    // Real-Time Live ATS Proof: Single Job (6 official ATS platforms)
     if (url.pathname === "/api/verify-job" && request.method === "GET") {
       const atsRaw = (url.searchParams.get("ats") || "").trim().toLowerCase() as AtsId;
       const token = (url.searchParams.get("token") || "").trim();
@@ -683,13 +970,18 @@ export default {
       if (!SAFE_ID_RX.test(id)) {
         return jsonResponse({ error: "Invalid job ID format" }, 400);
       }
-      const board = VERIFIED_BOARDS_MAP.get(`${atsRaw}:${token}`);
+      const board = getVerifiedBoard(atsRaw, token);
       if (!board) {
-        return jsonResponse({ error: "Board token not in 136-board whitelist" }, 403);
+        return jsonResponse(
+          { error: `Board token not in ${VERIFIED_BOARDS_COUNT}-board whitelist` },
+          403,
+        );
       }
 
       const cache =
-        typeof caches !== "undefined" ? (caches as unknown as { default?: Cache }).default : undefined;
+        typeof caches !== "undefined"
+          ? (caches as unknown as { default?: Cache }).default
+          : undefined;
       const cacheKey = new Request(
         `https://jobgtm-cache.internal/api/verify-job?ats=${atsRaw}&token=${encodeURIComponent(token)}&id=${encodeURIComponent(id)}`,
       );
@@ -712,7 +1004,7 @@ export default {
       return resp;
     }
 
-    // Real-Time Live ATS Proof: Company Board
+    // Real-Time Live ATS Proof: Company Board (6 official ATS platforms)
     if (url.pathname === "/api/verify-board" && request.method === "GET") {
       const atsRaw = (url.searchParams.get("ats") || "").trim().toLowerCase() as AtsId;
       const token = (url.searchParams.get("token") || "").trim();
@@ -721,13 +1013,18 @@ export default {
       if (!ALLOWED_ATS.has(atsRaw)) {
         return jsonResponse({ error: "Unsupported ATS platform" }, 400);
       }
-      const board = VERIFIED_BOARDS_MAP.get(`${atsRaw}:${token}`);
+      const board = getVerifiedBoard(atsRaw, token);
       if (!board) {
-        return jsonResponse({ error: "Board token not in 136-board whitelist" }, 403);
+        return jsonResponse(
+          { error: `Board token not in ${VERIFIED_BOARDS_COUNT}-board whitelist` },
+          403,
+        );
       }
 
       const cache =
-        typeof caches !== "undefined" ? (caches as unknown as { default?: Cache }).default : undefined;
+        typeof caches !== "undefined"
+          ? (caches as unknown as { default?: Cache }).default
+          : undefined;
       const cacheKey = new Request(
         `https://jobgtm-cache.internal/api/verify-board?ats=${atsRaw}&token=${encodeURIComponent(token)}`,
       );
@@ -778,7 +1075,7 @@ export default {
         const verdict = String(body.verdict ?? "AI-SHIFTED") as VerdictCode;
         const openRoles = Math.max(
           0,
-          Math.min(100000, Math.floor(Number(body.openRoles ?? 0) || 0)),
+          Math.min(1_000_000, Math.floor(Number(body.openRoles ?? 0) || 0)),
         );
 
         if (!rawQuery || !normalizedRole || !ALLOWED_VERDICTS.has(verdict)) {
@@ -804,9 +1101,6 @@ export default {
             `INSERT INTO recent_checks (query, normalized_role, verdict, open_roles, checked_at)
              VALUES (?1, ?2, ?3, ?4, ?5)`,
           ).bind(rawQuery, normalizedRole, verdict, openRoles, nowIso),
-          env.DB.prepare(
-            `DELETE FROM recent_checks WHERE id NOT IN (SELECT id FROM recent_checks ORDER BY id DESC LIMIT 100)`,
-          ),
         ]);
 
         const community = await readCommunitySummary(env.DB);

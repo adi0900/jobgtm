@@ -10,9 +10,17 @@ export type AtsPlatform =
   | "Greenhouse"
   | "Ashby"
   | "Lever"
-  | "SmartRecruiters";
+  | "SmartRecruiters"
+  | "Recruitee"
+  | "Pinpoint";
 
-export type AtsId = "greenhouse" | "ashby" | "lever" | "smartrecruiters";
+export type AtsId =
+  | "greenhouse"
+  | "ashby"
+  | "lever"
+  | "smartrecruiters"
+  | "recruitee"
+  | "pinpoint";
 
 export interface AtsSourceSummary {
   id: AtsId;

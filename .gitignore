@@ -4,3 +4,5 @@ dist/
 .dev.vars
 .DS_Store
 *.log
+data/live-jobs-v3.ndjson
+data/live-jobs-index.json

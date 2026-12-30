@@ -56,10 +56,10 @@ export const ROLE_DEFINITIONS: RoleDefinition[] = [
       "genai engineer",
     ],
     titleInclude: [
-      /\b(ai|ml|llm|genai|machine learning|deep learning|applied ai|research scientist|research engineer|nlp|computer vision|inference|post-training|pre-training|alignment)\b/i,
+      /\b(ai|ml|llm|genai|mlops|agentic|machine learning|deep learning|applied ai|research scientist|research engineer|nlp|computer vision|inference|post-training|pre-training|alignment)\b/i,
     ],
     titleExclude: [
-      /\b(recruiter|recruiting|sales|account executive|counsel|legal|marketing|communications|event|facilities|admin)\b/i,
+      /\b(recruiter|recruiting|sales|account executive|counsel|legal|marketing|communications|event|facilities|admin|clinical|biolog\w*|chemist\w*|wet lab|pharma\w*|genomic\w*|wheel|chassis|automotive|optical|materials|battery|customer success|business development|enablement|product manager)\b/i,
     ],
   },
   {
@@ -78,9 +78,11 @@ export const ROLE_DEFINITIONS: RoleDefinition[] = [
       "engineer",
     ],
     titleInclude: [
-      /\b(software engineer|software developer|full[- ]?stack|frontend|front[- ]?end|backend|back[- ]?end|systems engineer|platform engineer|infrastructure engineer|application engineer|embedded software|firmware engineer|mobile engineer|ios engineer|android engineer)\b/i,
+      /\b(software engineer|software developer|\bswe\b|product engineer|founding engineer|cloud engineer|full[- ]?stack|frontend|front[- ]?end|backend|back[- ]?end|systems engineer|platform engineer|infrastructure engineer|application engineer|embedded software|firmware engineer|mobile engineer|ios engineer|android engineer)\b/i,
     ],
-    titleExclude: [/\b(sales engineer|solutions engineer|customer engineer|support engineer|field engineer)\b/i],
+    titleExclude: [
+      /\b(sales engineer|solutions engineer|customer engineer|support engineer|field engineer|mechanical|propulsion|avionics|aerospace|structural|thermal|hvac|electrical|civil|manufacturing|industrial|chemical|biomedical)\b/i,
+    ],
   },
   {
     id: "frontend-engineer",
@@ -99,10 +101,10 @@ export const ROLE_DEFINITIONS: RoleDefinition[] = [
       "web developer",
     ],
     titleInclude: [
-      /\b(front[- ]?end|ui engineer|web engineer|web developer|react engineer|react developer|ui\/ux engineer)\b/i,
+      /\b(front[- ]?end|ui engineer|ui developer|design engineer|client[- ]?side engineer|web engineer|web developer|ui\/ux engineer|(?:react|vue|angular|next\.?js|typescript|javascript)\s+(?:engineer|developer))\b/i,
     ],
     titleExclude: [
-      /\b(mechanical|rf\b|radar|propulsion|avionics|electrical|hardware|structural|thermal|pcb|asic|chip|silicon|manufacturing|aerospace|satellite)\b/i,
+      /\b(mechanical|rf\b|radar|propulsion|avionics|electrical|hardware|structural|thermal|pcb|cad|tool|industrial|asic|chip|silicon|manufacturing|aerospace|satellite)\b/i,
     ],
   },
   {
@@ -159,10 +161,10 @@ export const ROLE_DEFINITIONS: RoleDefinition[] = [
       "designer",
     ],
     titleInclude: [
-      /\b(product design(?:er)?|ux design(?:er)?|ui design(?:er)?|ui\/ux|interaction design(?:er)?|design systems|staff designer|senior designer|lead designer|brand designer|visual designer)\b/i,
+      /\b(product design(?:er)?|ux design(?:er)?|ui design(?:er)?|ui\/ux|ux\/ui|interaction design(?:er)?|design systems|principal designer|founding designer|experience designer|web designer|mobile designer|staff designer|senior designer|lead designer|brand designer|visual designer)\b/i,
     ],
     titleExclude: [
-      /\b(mechanical|hardware|electrical|pcb|cad|asic|chip|thermal|structural|propulsion|avionics|tool design|manufacturing|interior|facilities|design engineer)\b/i,
+      /\b(mechanical|hardware|electrical|pcb|cad|asic|chip|thermal|structural|propulsion|avionics|tool design|manufacturing|interior|facilities|design engineer|industrial|fashion|apparel|packaging|landscape|lighting|architectural|level design)\b/i,
     ],
   },
   {
@@ -195,7 +197,10 @@ export const ROLE_DEFINITIONS: RoleDefinition[] = [
       "animator",
     ],
     titleInclude: [
-      /\b(video editor|motion design(?:er)?|motion graphics|video producer|videographer|film editor|post[- ]?production|multimedia producer|creative producer|animator|3d artist)\b/i,
+      /\b(video editor|motion design(?:er)?|motion artist|motion graphics|video producer|video specialist|videographer|film editor|post[- ]?production|multimedia producer|creative producer|animator|3d artist|3d generalist|3d modeler|vfx artist|colorist|cinematographer)\b/i,
+    ],
+    titleExclude: [
+      /\b(codec|streaming engineer|surveillance|security camera|infrastructure|sdk)\b/i,
     ],
   },
   {
@@ -213,8 +218,9 @@ export const ROLE_DEFINITIONS: RoleDefinition[] = [
       "writer",
     ],
     titleInclude: [
-      /\b(copywriter|content writer|content design(?:er)?|ux writer|technical writer|editorial|content strategist|brand writer|speechwriter|communications writer)\b/i,
+      /\b(copywriter|copy editor|content writer|content design(?:er)?|content marketing|seo writer|ghostwriter|documentation writer|managing editor|ux writer|technical writer|editorial|content strategist|brand writer|speechwriter|communications writer)\b/i,
     ],
+    titleExclude: [/\b(video editor|film editor|photo editor)\b/i],
   },
   {
     id: "product-manager",
@@ -369,8 +375,9 @@ export const ROLE_DEFINITIONS: RoleDefinition[] = [
       "social media manager",
     ],
     titleInclude: [
-      /\b(marketing|demand gen|demand generation|growth marketer|product marketing|field marketing|brand manager|social media manager|lifecycle marketing|partner marketing)\b/i,
+      /\b(marketing|demand gen|demand generation|growth marketer|product marketing|performance marketing|content marketing|digital marketing|seo manager|sem manager|paid media|paid social|head of growth|field marketing|brand manager|social media manager|lifecycle marketing|partner marketing)\b/i,
     ],
+    titleExclude: [/\b(marketing engineer|martech engineer)\b/i],
   },
   {
     id: "account-executive-sales",
@@ -388,8 +395,9 @@ export const ROLE_DEFINITIONS: RoleDefinition[] = [
       "sales development",
     ],
     titleInclude: [
-      /\b(account executive|sales development|\bsdr\b|\bbdr\b|sales representative|enterprise sales|commercial sales|account manager|regional sales|sales director|head of sales|sales manager|territory manager)\b/i,
+      /\b(account executive|sales development|business development representative|\bsdr\b|\bbdr\b|sales representative|sales executive|inside sales|outside sales|field sales|strategic accounts|enterprise sales|commercial sales|account manager|regional sales|sales director|head of sales|vp,? sales|sales manager|territory manager)\b/i,
     ],
+    titleExclude: [/\b(sales engineer|solutions engineer|sales operations|revops)\b/i],
   },
   // Extra popular non-benchmark roles for rich user queries
   {
@@ -505,8 +513,9 @@ export function resolveRoleDefinition(query: string): RoleDefinition | null {
   const clean = normalizeQuery(query);
   if (!clean) return null;
 
-  // 1. Exact alias or label match
+  // 1. Exact id, alias, or label match
   for (const def of ROLE_DEFINITIONS) {
+    if (def.id === clean) return def;
     if (normalizeQuery(def.label) === clean) return def;
     if (def.aliases.some((alias) => normalizeQuery(alias) === clean)) {
       return def;
